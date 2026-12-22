@@ -1,6 +1,11 @@
 import importlib.util
 import tempfile
 import unittest
+import asyncio
+import json
+import socket
+import time
+from unittest import mock
 from pathlib import Path
 
 
@@ -164,6 +169,57 @@ class SentinelScanTests(unittest.TestCase):
         stream.flush()
         self.assertIn(b"? scanning", stream.buffer.getvalue())
 
+
+    def test_concurrency_option_is_really_used(self):
+        # Regression: asyncio.to_thread capped the pool at min(32, CPUs + 4) threads.
+        def slow_check(ip, port, timeout):
+            time.sleep(0.3)
+            return port, False, None
+        tasks = [(p, "tcp") for p in range(1, 201)]
+        with mock.patch.object(sentinelscan, "_blocking_tcp_check", slow_check):
+            start = time.perf_counter()
+            results = asyncio.run(sentinelscan._run_port_pool("127.0.0.1", tasks, 1.0, 200))
+            elapsed = time.perf_counter() - start
+        self.assertEqual(len(results), 200)
+        self.assertLess(elapsed, 1.5)  # 200 checks of 0.3 s in parallel; a 32-thread cap needs about 2 s
+
+    def _fake_socket(self, connect_result=0, data=b"", recv_error=None):
+        fake = mock.MagicMock()
+        fake.__enter__.return_value = fake
+        fake.connect_ex.return_value = connect_result
+        fake.recv.side_effect = recv_error if recv_error else [data]
+        return fake
+
+    def test_tcp_check_with_mocked_sockets(self):
+        with mock.patch.object(sentinelscan.socket, "socket", return_value=self._fake_socket(0, b"SSH-2.0-OpenSSH_9.6\r\n")):
+            self.assertEqual(sentinelscan._blocking_tcp_check("127.0.0.1", 22, 1.0), (22, True, "SSH-2.0-OpenSSH_9.6"))
+        with mock.patch.object(sentinelscan.socket, "socket", return_value=self._fake_socket(10061)):
+            self.assertEqual(sentinelscan._blocking_tcp_check("127.0.0.1", 23, 1.0), (23, False, None))
+        with mock.patch.object(sentinelscan.socket, "socket", return_value=self._fake_socket(0, recv_error=socket.timeout())):
+            self.assertEqual(sentinelscan._blocking_tcp_check("127.0.0.1", 80, 1.0), (80, True, None))
+        self.assertEqual(sentinelscan._blocking_tcp_check("127.0.0.1", 0, 1.0), (0, False, None))
+
+    def test_udp_without_answer_is_open_filtered(self):
+        fake = mock.MagicMock()
+        fake.__enter__.return_value = fake
+        fake.recvfrom.side_effect = socket.timeout()
+        with mock.patch.object(sentinelscan.socket, "socket", return_value=fake):
+            self.assertEqual(sentinelscan._blocking_udp_check("127.0.0.1", 161, 1.0), (161, False, "open|filtered"))
+
+    def test_siem_report_is_one_json_event_per_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload = {"target": "lab", "ip": "127.0.0.1", "duration": 0.1,
+                       "ports": {"tcp/3306": {"open": True, "banner": "MySQL 8.0.43"},
+                                 "tcp/22": {"open": True, "banner": "SSH-2.0-OpenSSH_9.6"},
+                                 "tcp/23": {"open": False, "banner": None}},
+                       "vuln_matches": [{"port": 3306, "service": "mysql", "version_detected": "8.0.43",
+                                         "cve_id": "CVE-0000-0000", "cvss": 5.0, "severity": "MEDIUM", "summary": "x"}]}
+            path = sentinelscan.write_siem_report(payload, Path(directory) / "r.txt")
+            events = [json.loads(line)["sentinelscan"] for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(e["event"], e["port"]) for e in events], [("open_port", 22), ("open_port", 3306), ("vulnerability", 3306)])
+        self.assertEqual(events[1]["service"], "mysql")
+        self.assertEqual(events[2]["severity"], "medium")
+        self.assertTrue(all(e["scanner"] == "sentinelscan" and e["ip"] == "127.0.0.1" for e in events))
 
 if __name__ == "__main__":
     unittest.main()

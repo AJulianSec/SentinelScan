@@ -37,6 +37,7 @@ import math
 import os
 import re
 import socket
+import concurrent.futures
 import sys
 import time
 from datetime import datetime, timezone
@@ -470,25 +471,21 @@ def vuln_analysis_from_banners_txt(banners: Dict[Any, Optional[str]]) -> List[Di
 # Asynchronous network operations
 
 
-async def _attempt_connect_in_thread(ip: str, port: int, timeout: float, proto: str = 'tcp') -> Tuple[int, bool, Optional[str]]:
+async def _attempt_connect_in_thread(ip: str, port: int, timeout: float, proto: str = 'tcp',
+                                     executor: Optional[concurrent.futures.Executor] = None) -> Tuple[int, bool, Optional[str]]:
+    # The default executor of asyncio.to_thread has at most min(32, CPUs + 4)
+    # threads, which silently capped --concurrency. The pool passed in here is
+    # sized to the requested concurrency instead.
     loop = asyncio.get_running_loop()
+    check = _blocking_tcp_check if proto == 'tcp' else _blocking_udp_check
     try:
-        if hasattr(asyncio, 'to_thread'):
-            if proto == 'tcp':
-                return await asyncio.to_thread(_blocking_tcp_check, ip, port, timeout)
-            else:
-                return await asyncio.to_thread(_blocking_udp_check, ip, port, timeout)
-        else:
-            if proto == 'tcp':
-                fut = loop.run_in_executor(None, _blocking_tcp_check, ip, port, timeout)
-            else:
-                fut = loop.run_in_executor(None, _blocking_udp_check, ip, port, timeout)
-            return await fut
+        return await loop.run_in_executor(executor, check, ip, port, timeout)
     except Exception:
         return port, False, None
 
 
-async def _worker(queue: asyncio.Queue, results: Dict[str, Dict[str, Optional[str]]], sem: asyncio.Semaphore, timeout: float, progress_cb=None):
+async def _worker(queue: asyncio.Queue, results: Dict[str, Dict[str, Optional[str]]], sem: asyncio.Semaphore, timeout: float, progress_cb=None,
+                  executor: Optional[concurrent.futures.Executor] = None):
     while True:
         try:
             port, ip, proto = await queue.get()
@@ -496,7 +493,7 @@ async def _worker(queue: asyncio.Queue, results: Dict[str, Dict[str, Optional[st
                 # The semaphore keeps network usage under control even when there
                 # are thousands of queued ports. Each result is stored under the
                 # protocol and port so TCP and UDP cannot overwrite each other.
-                p, is_open, banner = await _attempt_connect_in_thread(ip, port, timeout, proto)
+                p, is_open, banner = await _attempt_connect_in_thread(ip, port, timeout, proto, executor)
                 key = f"{proto}/{p}"
                 results[key] = {"open": is_open, "banner": banner}
                 if progress_cb:
@@ -515,14 +512,17 @@ async def _run_port_pool(ip: str, tasks: List[Tuple[int, str]], timeout: float, 
     q: asyncio.Queue = asyncio.Queue()
     for p, proto in tasks:
         q.put_nowait((p, ip, proto))
-    sem = asyncio.Semaphore(concurrency)
-    workers = [asyncio.create_task(_worker(q, results, sem, timeout, progress_cb)) for _ in range(min(len(tasks), concurrency))]
+    workers_count = max(1, min(len(tasks), concurrency))
+    sem = asyncio.Semaphore(workers_count)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers_count, thread_name_prefix="sentinelscan")
+    workers = [asyncio.create_task(_worker(q, results, sem, timeout, progress_cb, executor)) for _ in range(workers_count)]
     try:
         await q.join()
     finally:
         for w in workers:
             w.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+        executor.shutdown(wait=False, cancel_futures=True)
     return results
 
 
@@ -665,6 +665,40 @@ def write_json_report(payload: Dict[str, Any], report_path: Path) -> Path:
         return json_path
     except Exception as e:
         logger.exception("Failed to write JSON report: %s", e)
+        raise
+
+
+def write_siem_report(payload: Dict[str, Any], report_path: Path) -> Path:
+    """One JSON event per line (NDJSON) for a SIEM such as Wazuh or Elastic.
+
+    Each open port and each vulnerability match is its own event with flat,
+    predictable fields, so a log collector can read the file line by line
+    (Wazuh: <localfile> with <log_format>json</log_format>) and rules can
+    match on fields like sentinelscan.event or sentinelscan.severity.
+    """
+    siem_path = report_path.with_suffix(".ndjson")
+    timestamp = datetime.now(timezone.utc).isoformat()
+    base = {"timestamp": timestamp, "scanner": "sentinelscan", "target": payload.get("target"), "ip": payload.get("ip")}
+    events: List[Dict[str, Any]] = []
+    for result_key, info in sorted((payload.get("ports") or {}).items(), key=lambda x: _port_sort_key(x[0])):
+        protocol, _, port = str(result_key).partition("/")
+        if not info.get("open"):
+            continue
+        service, version = parse_banner_service_version(info.get("banner") or "")
+        events.append({**base, "event": "open_port", "protocol": protocol, "port": int(port) if port.isdigit() else port,
+                       "banner": info.get("banner"), "service": service, "version": version})
+    for match in payload.get("vuln_matches") or []:
+        events.append({**base, "event": "vulnerability", "port": match.get("port"), "service": match.get("service"),
+                       "version": match.get("version_detected"), "cve_id": match.get("cve_id"), "cvss": match.get("cvss"),
+                       "severity": (match.get("severity") or "").lower() or None, "summary": match.get("summary")})
+    try:
+        with siem_path.open("w", encoding="utf-8", newline="\n") as fh:
+            for event in events:
+                fh.write(json.dumps({"sentinelscan": event}, ensure_ascii=False) + "\n")
+        logger.info("SIEM (NDJSON) report written -> %s", siem_path)
+        return siem_path
+    except Exception as e:
+        logger.exception("Failed to write SIEM report: %s", e)
         raise
 
 
@@ -939,6 +973,7 @@ async def main_cli_loop() -> None:
                 write_json_report(payload, last_report_path)
                 write_csv_report(payload, last_report_path)
                 write_html_report(payload, last_report_path)
+                write_siem_report(payload, last_report_path)
                 open_ports = [p for p, info in payload.get('ports', {}).items() if info.get('open')]
                 _print("[+] Quick scan completed.")
                 _print(f" Open ports found: {len(open_ports)}")
@@ -982,6 +1017,7 @@ async def main_cli_loop() -> None:
                 write_json_report(payload, last_report_path)
                 write_csv_report(payload, last_report_path)
                 write_html_report(payload, last_report_path)
+                write_siem_report(payload, last_report_path)
                 open_ports = [p for p, info in payload.get('ports', {}).items() if info.get('open')]
                 vuln_matches = payload.get('vuln_matches') or []
                 _print("[+] Full scan completed.")
@@ -1049,6 +1085,7 @@ async def main_cli_loop() -> None:
                 write_json_report(last_payload, last_report_path)
                 write_csv_report(last_payload, last_report_path)
                 write_html_report(last_payload, last_report_path)
+                write_siem_report(last_payload, last_report_path)
                 _print(f"[+] Vulnerability analysis complete. TXT report: {last_report_path}")
                 _print(f" Vulnerability matches found: {len(vmatches)}")
             except Exception as e:
@@ -1101,7 +1138,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--protocol", choices=("tcp", "udp"), default="tcp", help="Protocol for --banner")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
-    parser.add_argument("--format", choices=("txt", "json", "csv", "html", "both", "all"), default="all")
+    parser.add_argument("--format", choices=("txt", "json", "csv", "html", "siem", "both", "all"), default="all",
+                        help="siem: one JSON event per line for Wazuh/Elastic; all: every format")
     parser.add_argument("--yes", action="store_true", help="Confirm authorization for an external target")
     parser.add_argument("--debug", "-d", action="store_true")
     return parser
@@ -1156,6 +1194,8 @@ async def run_headless(args: argparse.Namespace) -> int:
         write_csv_report(payload, report_path)
     if args.format in ("html", "all"):
         write_html_report(payload, report_path)
+    if args.format in ("siem", "all"):
+        write_siem_report(payload, report_path)
     _print(f"Scan report: {report_path.parent}")
     return 0
 

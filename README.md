@@ -20,6 +20,7 @@ It combines TCP and UDP port discovery, service banner collection, an offline vu
 - [Purpose](#purpose)
 - [Features](#features)
 - [How It Works](#how-it-works)
+- [Validation Against Nmap](#validation-against-nmap)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Usage](#usage)
@@ -55,7 +56,8 @@ It is not an exploitation framework and does not perform privilege escalation, b
 - Full TCP scan from port 1 to 65535
 - Selected UDP checks for common services
 - Single-port TCP or UDP banner grabbing
-- Configurable timeout and concurrency
+- Configurable timeout and concurrency (the thread pool really grows to the value requested, up to 1000)
+- SIEM output: one JSON event per line for Wazuh or Elastic
 - Optional Rich console progress
 - Separate TCP and UDP result keys
 - IPv4 and IPv6 socket support
@@ -76,6 +78,20 @@ It is not an exploitation framework and does not perform privilege escalation, b
 7. TXT, JSON, CSV and HTML reports are generated, as requested, with ports in numeric order (22 before 110).
 
 UDP scanning is inherently less reliable than TCP scanning. A lack of response is not proof that a UDP port is closed or open.
+
+## Validation Against Nmap
+
+Same machine (localhost, Windows 11), TCP ports 1 to 10000, December 2026. Nmap ran as a TCP connect scan (`-sT`), the same technique SentinelScan uses, so the comparison is fair.
+
+| | SentinelScan 1.3 | Nmap 7.98 (`-sT -sV --version-light`) |
+|---|---|---|
+| Open ports found | 21 | 21, the same ones |
+| Services identified by name and version | 3 (the ones that send a banner first, such as MySQL) | 13 (Nmap also sends probes to services that wait for the client) |
+| Time | 20.6 s | 27.9 s (it also identifies services) |
+
+Before version 1.3, `--concurrency` was silently capped at about 20 threads: 1,000 ports took 50.4 s. They now take 2.3 s.
+
+The honest reading: port discovery matches Nmap; service identification does not, because SentinelScan only listens. Active probes, as Nmap does with `-sV`, are on the roadmap.
 
 ## Requirements
 
@@ -209,6 +225,15 @@ Reports are stored inside timestamped directories under `reports/`.
 | JSON | `report.json` | Machine-readable automation and integrations |
 | CSV | `report.csv` | Spreadsheet analysis |
 | HTML | `report.html` | Browser-friendly visual report |
+| SIEM | `report.ndjson` | One JSON event per line (open ports and vulnerability matches) for Wazuh, Elastic or any log collector |
+
+Example SIEM event:
+
+```json
+{"sentinelscan": {"timestamp": "2026-12-22T21:30:00+00:00", "scanner": "sentinelscan", "target": "lab", "ip": "192.168.56.10", "event": "open_port", "protocol": "tcp", "port": 3306, "banner": "MySQL 8.0.43", "service": "mysql", "version": "8.0.43"}}
+```
+
+To read it with a Wazuh agent, point a `<localfile>` at the report with `<log_format>json</log_format>`. Rules can then match fields such as `sentinelscan.event` or `sentinelscan.severity`, for example to raise an alert when a database port shows up on a host that should not have one.
 
 Operational events are appended to `logs/scanner.log`.
 
@@ -280,6 +305,9 @@ The tests cover:
 - Numeric port order in TXT, CSV and HTML reports
 - Decoding of binary MySQL/MariaDB handshakes and cleaning of text banners
 - Output on a legacy Windows console (cp1252) without crashing
+- TCP and UDP checks with mocked sockets (no network needed)
+- That `--concurrency` really runs checks in parallel
+- SIEM output: one valid JSON event per line
 
 GitHub Actions runs the test suite on Windows for pushes and pull requests.
 
@@ -328,7 +356,7 @@ Potential future improvements include:
 - JSON configuration profiles
 - Port exclusion and custom port lists
 - More precise TCP state handling
-- Unit tests with mocked network sockets
+- Active service probes for services that wait for the client (HTTP, RDP, SMB)
 - HTML dashboard enhancements
 - Optional local web interface
 - Packaging and signed releases
