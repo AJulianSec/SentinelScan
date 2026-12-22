@@ -27,6 +27,7 @@ It combines TCP and UDP port discovery, service banner collection, an offline vu
 - [Vulnerability Database](#vulnerability-database)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
+- [Detecting a Scan (Blue Team)](#detecting-a-scan-blue-team)
 - [Limitations](#limitations)
 - [Responsible Use](#responsible-use)
 - [Roadmap](#roadmap)
@@ -69,10 +70,10 @@ It is not an exploitation framework and does not perform privilege escalation, b
 1. The target is validated and resolved to an IP address.
 2. The selected TCP and UDP tasks are placed in an asynchronous queue.
 3. A limited worker pool executes socket checks.
-4. A TCP connection receives a short banner sample when available.
+4. A TCP connection receives a short banner sample when available. Binary greetings are decoded: a MySQL or MariaDB handshake is reported as `MySQL 8.0.43` instead of raw bytes, and every banner becomes one printable line of at most 256 characters.
 5. UDP checks are reported as `open|filtered` when no response is received.
 6. Captured banners are compared with the local vulnerability database.
-7. TXT, JSON, CSV and HTML reports are generated, as requested.
+7. TXT, JSON, CSV and HTML reports are generated, as requested, with ports in numeric order (22 before 110).
 
 UDP scanning is inherently less reliable than TCP scanning. A lack of response is not proof that a UDP port is closed or open.
 
@@ -260,29 +261,12 @@ When SentinelScan is installed outside a writable source checkout, set `SENTINEL
 Run the unit test suite with:
 
 ```bash
-python -m unittest test_SentinelScan.py
+python -m unittest discover -p "test_*.py"
 ```
 
-## Source Integrity (SHA-256)
+## Verifying the Source
 
-The following SHA-256 hashes allow users to verify that the Python source files have not been modified after publication.
-
-| File | SHA-256 |
-|---|---|
-| `SentinelScan.py` | `F26EA762D2F7671AFE8A1C778B34B8900957234FF88675734D24B655A11A7914` |
-| `test_SentinelScan.py` | `6615AEB47F59166C3CB27F51D99FC199270BE684908B9510CC32BD3D191F7135` |
-
-Verify a file on Windows PowerShell:
-
-```powershell
-Get-FileHash .\SentinelScan.py -Algorithm SHA256
-```
-
-Verify all Python files:
-
-```powershell
-Get-ChildItem -Filter *.py | Get-FileHash -Algorithm SHA256
-```
+Each commit is identified by its Git hash, and GitHub Actions runs the tests on every push. A hash table inside the README cannot prove integrity (whoever changes the code can change the table) and goes stale with every commit, so compare downloads against a tagged release or the commit hash instead.
 
 The tests cover:
 
@@ -293,8 +277,24 @@ The tests cover:
 - JSON report generation
 - CSV result generation
 - HTML output and character escaping
+- Numeric port order in TXT, CSV and HTML reports
+- Decoding of binary MySQL/MariaDB handshakes and cleaning of text banners
+- Output on a legacy Windows console (cp1252) without crashing
 
 GitHub Actions runs the test suite on Windows for pushes and pull requests.
+
+## Detecting a Scan (Blue Team)
+
+Knowing what a scan looks like from the other side is half of the lesson. Run SentinelScan against your own lab and look for these traces:
+
+| Where | What a scan leaves behind |
+|---|---|
+| Firewall log | One source address hitting many destination ports in a few seconds. Windows Firewall: enable logging of dropped packets in `pfirewall.log`. |
+| IDS (Suricata, Snort, Zeek) | Port-scan rules and connection-count thresholds fire; Zeek's `conn.log` shows many short connections with state `REJ` or `S0`. |
+| Service logs | Banner grabbing opens a connection and closes it without logging in: `sshd` logs "Connection closed by ... [preauth]", MySQL logs aborted connections. |
+| SIEM (Wazuh, Elastic) | Correlation rules group those events by source IP and raise a reconnaissance alert. |
+
+Mitigation: expose only the services you need, bind internal ones (such as MySQL) to `127.0.0.1` or an internal interface, filter by source with the firewall, and rate-limit or block sources that probe many ports (`fail2ban`, IPS rules). Hiding version strings reduces what a banner reveals, but it is not a replacement for patching.
 
 ## Limitations
 
@@ -331,7 +331,7 @@ Potential future improvements include:
 - Unit tests with mocked network sockets
 - HTML dashboard enhancements
 - Optional local web interface
-- Professional CI configuration and packaging
+- Packaging and signed releases
 
 ## Author
 

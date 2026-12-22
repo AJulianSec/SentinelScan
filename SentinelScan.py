@@ -161,6 +161,49 @@ def _safe_decode(b: bytes) -> str:
         return repr(b)
 
 
+MAX_BANNER_LENGTH = 256
+
+
+def _clean_banner(data: bytes) -> str:
+    """Turn the first bytes a service sends into a readable, single-line banner.
+
+    Text protocols (SSH, FTP, SMTP...) greet in plain text, but some services
+    answer with a binary handshake. MySQL/MariaDB send protocol 10: a 4-byte
+    header, the byte 0x0a and the server version ending in a null byte. Without
+    this, the report showed raw bytes such as "J 8.0.43 Jd.= n r<rT*x".
+    """
+    if len(data) > 6 and data[4] == 0x0A:
+        end = data.find(b"\x00", 5)
+        version = data[5:end].decode("ascii", errors="ignore") if end > 5 else ""
+        if re.fullmatch(r"\d+\.\d+[\w.\-]*", version):
+            product = "MariaDB" if "mariadb" in version.lower() else "MySQL"
+            return f"{product} {version.replace('-MariaDB', '')}".strip()
+    text = data.decode("utf-8", errors="replace")
+    text = "".join(ch if ch.isprintable() else " " for ch in text.replace("\ufffd", " "))
+    return re.sub(r"\s+", " ", text).strip()[:MAX_BANNER_LENGTH]
+
+
+def _port_sort_key(result_key: str) -> Tuple[str, int, str]:
+    """Sort "tcp/22" before "tcp/110": numerically by port, grouped by protocol."""
+    protocol, _, port = str(result_key).partition("/")
+    return (protocol, int(port), "") if port.isdigit() else (protocol, 1 << 17, str(result_key))
+
+
+def _configure_output_encoding() -> None:
+    """Never crash on a console that cannot encode a character (cp1252 on Windows).
+
+    Rich draws a spinner (U+280B); on a legacy console that raised
+    UnicodeEncodeError and aborted the scan. Unencodable characters become "?".
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def validate_port(port: int) -> bool:
     # Port numbers start at 1 for normal use. Zero and values above 65535
     # cannot represent valid TCP or UDP ports and must be rejected here.
@@ -186,7 +229,7 @@ def _blocking_tcp_check(ip: str, port: int, timeout: float) -> Tuple[int, bool, 
                 s.settimeout(min(1.0, timeout))
                 data = s.recv(4096)
                 if data:
-                    return port, True, _safe_decode(data).strip()
+                    return port, True, _clean_banner(data)
                 return port, True, None
             except socket.timeout:
                 return port, True, None
@@ -213,7 +256,7 @@ def _blocking_udp_check(ip: str, port: int, timeout: float) -> Tuple[int, bool, 
             try:
                 data, addr = s.recvfrom(4096)
                 if data:
-                    return port, True, _safe_decode(data).strip()
+                    return port, True, _clean_banner(data)
                 return port, True, None
             except socket.timeout:
                 # UDP does not confirm a port as closed by design. Waiting for
@@ -553,7 +596,7 @@ def write_txt_report(payload: Dict[str, Any], report_path: Path) -> Path:
         lines.append(f"Duration: {payload.get('duration', 0.0):.2f}s")
         lines.append("")
         ports_dict = payload.get('ports', {}) or {}
-        port_items = sorted([(k, v) for k, v in ports_dict.items()], key=lambda x: x[0]) if ports_dict else []
+        port_items = sorted(ports_dict.items(), key=lambda x: _port_sort_key(x[0])) if ports_dict else []
         total_scanned = len(port_items)
         open_ports = [k for k, info in port_items if info.get('open')]
         lines.append("Summary:")
@@ -639,7 +682,7 @@ def write_csv_report(payload: Dict[str, Any], report_path: Path) -> Path:
         with csv_path.open("w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             writer.writerow(["protocol", "port", "status", "banner"])
-            for result_key, info in sorted(payload.get("ports", {}).items()):
+            for result_key, info in sorted(payload.get("ports", {}).items(), key=lambda x: _port_sort_key(x[0])):
                 parts = result_key.split("/", 1)
                 protocol = parts[0] if len(parts) == 2 else ""
                 port = parts[1] if len(parts) == 2 else result_key
@@ -667,7 +710,7 @@ def write_html_report(payload: Dict[str, Any], report_path: Path) -> Path:
     html_path = report_path.with_suffix(".html")
     try:
         rows: List[str] = []
-        for result_key, info in sorted(payload.get("ports", {}).items()):
+        for result_key, info in sorted(payload.get("ports", {}).items(), key=lambda x: _port_sort_key(x[0])):
             parts = result_key.split("/", 1)
             protocol = parts[0] if len(parts) == 2 else ""
             port = parts[1] if len(parts) == 2 else result_key
@@ -1118,6 +1161,7 @@ async def run_headless(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    _configure_output_encoding()
     parser = build_parser()
     args = parser.parse_args()
     if args.debug:

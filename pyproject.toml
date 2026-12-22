@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinelscan"
-version = "1.1.0"
+version = "1.2.0"
 description = "Authorized educational TCP and UDP scanner"
 readme = "README.md"
 requires-python = ">=3.11"
