@@ -380,6 +380,10 @@ Potential future improvements include:
 - Optional local web interface
 - Packaging and signed releases
 
+## License
+
+[MIT](LICENSE).
+
 ## Author
 
 Developed by **Adrià Julián** as an educational cybersecurity project.
