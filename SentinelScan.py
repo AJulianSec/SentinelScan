@@ -37,6 +37,9 @@ import math
 import os
 import re
 import socket
+import uuid
+import struct
+import ssl
 import concurrent.futures
 import sys
 import time
@@ -238,6 +241,126 @@ def _blocking_tcp_check(ip: str, port: int, timeout: float) -> Tuple[int, bool, 
                 return port, True, None
     except Exception:
         return port, False, None
+
+
+# Active service probes (--probes)
+# HTTP, TLS, RDP and SMB wait for the client to speak first, so listening alone
+# cannot name them. Each probe is the normal opening message of its protocol:
+# no credentials are sent and nothing is exploited.
+
+TLS_PORTS = {443, 465, 636, 853, 993, 995, 8443}
+RDP_REQUEST = bytes.fromhex("03000013" "0ee00000000000" "0100080003000000")  # TPKT + X.224 connection request, TLS or NLA
+SMB_DIALECTS = {0x0202: "2.0.2", 0x0210: "2.1", 0x0300: "3.0", 0x0302: "3.0.2"}
+
+
+def _receive(sock: socket.socket, limit: int = 4096) -> bytes:
+    """Read until the headers end, the peer closes or the timeout expires."""
+    data = b""
+    try:
+        while len(data) < limit and b"\r\n\r\n" not in data:
+            chunk = sock.recv(limit - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        pass
+    return data
+
+
+def _http_banner(sock: socket.socket, host: str, label: str) -> Optional[str]:
+    host_header = f"[{host}]" if ":" in host else host
+    sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {host_header}\r\nUser-Agent: SentinelScan\r\n\r\n".encode("ascii"))
+    data = _receive(sock)
+    if not data.startswith(b"HTTP/"):
+        return None
+    server = re.search(rb"(?im)^server:[ \t]*([^\r\n]+)", data)
+    name = _clean_banner(server.group(1)) if server else ""
+    return f"{name or 'Unnamed server'} [{label}]"
+
+
+def _probe_http(ip: str, port: int, timeout: float) -> Optional[str]:
+    with socket.create_connection((ip, port), timeout=timeout) as sock:
+        return _http_banner(sock, ip, "HTTP")
+
+
+def _probe_tls(ip: str, port: int, timeout: float) -> Optional[str]:
+    # A scanner has to talk to self-signed and expired certificates too. Nothing
+    # secret is sent, so the certificate is deliberately not verified here.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((ip, port), timeout=timeout) as raw:
+        with context.wrap_socket(raw) as sock:
+            try:
+                banner = _http_banner(sock, ip, "HTTP over TLS")
+            except OSError:
+                banner = None
+            return banner or "TLS service"
+
+
+def _probe_rdp(ip: str, port: int, timeout: float) -> Optional[str]:
+    with socket.create_connection((ip, port), timeout=timeout) as sock:
+        sock.sendall(RDP_REQUEST)
+        data = sock.recv(64)
+    if len(data) < 11 or data[0] != 3 or data[5] != 0xD0:  # 0xD0: X.224 connection confirm
+        return None
+    if len(data) >= 19 and data[11] == 2:  # negotiation response with the chosen protocol
+        selected = int.from_bytes(data[15:19], "little")
+        return "RDP service (NLA)" if selected & 2 else "RDP service (TLS, no NLA)" if selected & 1 else "RDP service (no TLS)"
+    return "RDP service"
+
+
+def _smb_negotiate_request() -> bytes:
+    header = b"\xfeSMB" + struct.pack("<HHIHHIIQIIQ16s", 64, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, b"")
+    body = struct.pack("<HHHHI16sQ", 36, len(SMB_DIALECTS), 1, 0, 0, uuid.uuid4().bytes, 0)
+    message = header + body + b"".join(struct.pack("<H", dialect) for dialect in SMB_DIALECTS)
+    return struct.pack(">I", len(message)) + message
+
+
+def _probe_smb(ip: str, port: int, timeout: float) -> Optional[str]:
+    with socket.create_connection((ip, port), timeout=timeout) as sock:
+        sock.sendall(_smb_negotiate_request())
+        data = sock.recv(1024)
+    if len(data) < 74 or data[4:8] != b"\xfeSMB":
+        return None
+    security_mode, dialect = struct.unpack_from("<HH", data, 70)
+    signing = "signing required" if security_mode & 2 else "signing not required"
+    return f"SMB {SMB_DIALECTS.get(dialect, 'unknown dialect')} ({signing})"
+
+
+def probe_service(ip: str, port: int, timeout: float) -> Optional[str]:
+    """Identify an open TCP service that did not send a banner on its own."""
+    if port == 445:
+        probes = (_probe_smb,)
+    elif port == 3389:
+        probes = (_probe_rdp,)
+    elif port in TLS_PORTS:
+        probes = (_probe_tls, _probe_http)
+    else:
+        probes = (_probe_http, _probe_tls)
+    for probe in probes:
+        try:
+            banner = probe(ip, port, timeout)
+        except (OSError, ValueError):  # refused, reset, timeout or not that protocol
+            continue
+        if banner:
+            return banner
+    return None
+
+
+async def probe_silent_ports(ip: str, results: Dict[str, Dict[str, Optional[str]]], timeout: float, concurrency: int) -> None:
+    """Fill in the banner of open TCP ports that stayed silent during the scan."""
+    silent = [key for key, value in results.items()
+              if key.startswith("tcp/") and value.get("open") and not value.get("banner")]
+    if not silent:
+        return
+    loop = asyncio.get_running_loop()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(silent), concurrency))) as executor:
+        banners = await asyncio.gather(*(
+            loop.run_in_executor(executor, probe_service, ip, int(key.split("/")[1]), timeout) for key in silent))
+    for key, banner in zip(silent, banners):
+        results[key]["banner"] = banner
 
 
 def _blocking_udp_check(ip: str, port: int, timeout: float) -> Tuple[int, bool, Optional[str]]:
@@ -869,13 +992,15 @@ def tail_log(lines: int = 50) -> None:
 # Scan actions
 
 
-async def action_quick_scan(target: str, timeout: float, concurrency: int) -> Dict[str, Any]:
+async def action_quick_scan(target: str, timeout: float, concurrency: int, probes: bool = False) -> Dict[str, Any]:
     ip = resolve_host(target) or target
     start = time.time()
     tasks: List[Tuple[int, str]] = []
     tasks.extend([(p, 'tcp') for p in COMMON_TCP_PORTS])
     tasks.extend([(p, 'udp') for p in COMMON_UDP_PORTS])
     ports_res = await scan_ports_async_with_progress(ip, tasks, timeout, concurrency, show_rich=True)
+    if probes:
+        await probe_silent_ports(ip, ports_res, timeout, concurrency)
     duration = time.time() - start
     payload_ports = {str(k): v for k, v in ports_res.items()}
     banners = {k: v.get('banner') for k, v in ports_res.items()}
@@ -883,7 +1008,7 @@ async def action_quick_scan(target: str, timeout: float, concurrency: int) -> Di
     return {"target": target, "ip": ip, "duration": duration, "ports": payload_ports, "vuln_matches": vuln_matches}
 
 
-async def action_full_scan(target: str, timeout: float, concurrency: int) -> Dict[str, Any]:
+async def action_full_scan(target: str, timeout: float, concurrency: int, probes: bool = False) -> Dict[str, Any]:
     ip = resolve_host(target) or target
     ports = list(range(1, 65536))
     # A full TCP scan reaches every port, while UDP is limited to a small
@@ -891,6 +1016,8 @@ async def action_full_scan(target: str, timeout: float, concurrency: int) -> Dic
     tasks = [(p, 'tcp') for p in ports] + [(p, 'udp') for p in (1, 53, 67, 68, 69, 123, 161, 500, 520)]
     start = time.time()
     ports_res = await scan_ports_async_with_progress(ip, tasks, timeout, concurrency, show_rich=True)
+    if probes:
+        await probe_silent_ports(ip, ports_res, timeout, concurrency)
     duration = time.time() - start
     payload_ports = {str(k): v for k, v in ports_res.items()}
     banners = {k: v.get('banner') for k, v in ports_res.items()}
@@ -900,10 +1027,12 @@ async def action_full_scan(target: str, timeout: float, concurrency: int) -> Dic
 # Single-port banner grab
 
 
-def action_banner_grab(target: str, port: int, proto: str, timeout: float) -> Dict[str, Any]:
+def action_banner_grab(target: str, port: int, proto: str, timeout: float, probes: bool = False) -> Dict[str, Any]:
     ip = resolve_host(target) or target
     if proto == 'tcp':
         p, is_open, banner = _blocking_tcp_check(ip, port, timeout)
+        if probes and is_open and not banner:
+            banner = probe_service(ip, port, timeout)
     else:
         p, is_open, banner = _blocking_udp_check(ip, port, timeout)
     return {"target": target, "ip": ip, "port": port, "proto": proto, "banner": banner, "open": is_open}
@@ -1140,6 +1269,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
     parser.add_argument("--format", choices=("txt", "json", "csv", "html", "siem", "both", "all"), default="all",
                         help="siem: one JSON event per line for Wazuh/Elastic; all: every format")
+    parser.add_argument("--probes", action="store_true",
+                        help="Identify silent open TCP ports with HTTP, TLS, RDP and SMB opening messages")
     parser.add_argument("--yes", action="store_true", help="Confirm authorization for an external target")
     parser.add_argument("--debug", "-d", action="store_true")
     return parser
@@ -1169,7 +1300,7 @@ async def run_headless(args: argparse.Namespace) -> int:
         if args.port is None or not validate_port(args.port):
             _print("Invalid banner port. Choose a value from 1 to 65535.")
             return 2
-        result = action_banner_grab(args.target, args.port, args.protocol, timeout)
+        result = action_banner_grab(args.target, args.port, args.protocol, timeout, args.probes)
         payload = {
             "target": args.target,
             "ip": ip,
@@ -1181,9 +1312,9 @@ async def run_headless(args: argparse.Namespace) -> int:
             {f"{args.protocol}/{args.port}": result["banner"]}
         )
     elif args.full:
-        payload = await action_full_scan(args.target, timeout, concurrency)
+        payload = await action_full_scan(args.target, timeout, concurrency, args.probes)
     else:
-        payload = await action_quick_scan(args.target, timeout, concurrency)
+        payload = await action_quick_scan(args.target, timeout, concurrency, args.probes)
 
     report_path, _ = create_scan_paths(args.target)
     if args.format in ("txt", "both", "all"):
