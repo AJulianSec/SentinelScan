@@ -1,6 +1,6 @@
 # Security & Distribution Policy
 
-**Last updated:** 2026-11-18
+**Last updated:** 2026-12-23
 
 ## 1. Purpose
 This document defines the security, usage, and distribution rules that govern the use of **SentinelScan**. The goal is to ensure that the software is used safely, ethically, and in compliance with applicable laws. SentinelScan is provided for **personal, educational, and authorized testing** only.
@@ -22,12 +22,11 @@ Before using SentinelScan against any system you do not directly own, you must o
 By using, downloading, cloning, or running SentinelScan you agree **not** to:
 - Deploy or run SentinelScan against systems, networks, hosts, or services you do not own or have explicit written permission to test.
 - Perform unauthorized scanning, exploitation, or any activity that could disrupt services, degrade performance, or expose third-party systems to risk.
-- Package, redistribute, sell, sublicense, or publicly host modified or unmodified copies of SentinelScan without the express permission of the project owner.
 - Use the tool for unlawful purposes, privacy invasion, or activities intended to exfiltrate, damage, or manipulate data on systems you do not control.
 
 ## 5. Distribution and Redistribution
-- No license file is currently included in this repository. **You may not redistribute, mirror, sell, sublicense, or publicly publish this project or derivative works** without written permission from the project owner.
-- Forks or clones are permitted for **personal use or development only**. Public redistribution of forks, binaries, or reports requires explicit permission from the repository owner.
+- SentinelScan is released under the [MIT License](LICENSE). You may use, modify and redistribute it, including forks, as long as the copyright and license notice are kept.
+- The license covers the code. It does not authorize scanning systems you do not own or have written permission to test.
 
 ## 6. Confidentiality & Sensitive Data
 - Scan results, logs, and generated reports may contain sensitive information (IP addresses, hostnames, banners, version strings, etc.). Treat all output as **sensitive information**.

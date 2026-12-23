@@ -15,6 +15,10 @@ It combines TCP and UDP port discovery, service banner collection, an offline vu
 > [!WARNING]
 > SentinelScan is intended only for systems you own or are authorized to test in writing. Scanning third-party systems without permission may be illegal or disruptive. The author accepts no responsibility for misuse.
 
+![HTML report of a quick scan with probes: open ports, banners and two vulnerability matches](docs/report-example.png)
+
+*Real report of `--quick --probes` against `127.0.0.1`. The OpenSSH 6.6.1 and nginx 1.14.0 services are simulated for the demo, so the vulnerability matching has something to find.*
+
 ## Table of Contents
 
 - [Purpose](#purpose)
@@ -28,10 +32,13 @@ It combines TCP and UDP port discovery, service banner collection, an offline vu
 - [Vulnerability Database](#vulnerability-database)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
+- [Verifying the Source](#verifying-the-source)
 - [Detecting a Scan (Blue Team)](#detecting-a-scan-blue-team)
 - [Limitations](#limitations)
 - [Responsible Use](#responsible-use)
 - [Roadmap](#roadmap)
+- [Security Policy](#security-policy)
+- [License](#license)
 
 ## Purpose
 
@@ -63,7 +70,7 @@ It is not an exploitation framework and does not perform privilege escalation, b
 - Separate TCP and UDP result keys
 - IPv4 and IPv6 socket support
 - Additional confirmation for external targets
-- Text, JSON, CSV and HTML reports
+- Text, JSON, CSV, HTML and SIEM (NDJSON) reports
 - Daily operational logging with rotating log files
 - Local vulnerability correlation without external API calls
 - `open`, `closed` and `open|filtered` result states
@@ -76,7 +83,7 @@ It is not an exploitation framework and does not perform privilege escalation, b
 4. A TCP connection receives a short banner sample when available. Binary greetings are decoded: a MySQL or MariaDB handshake is reported as `MySQL 8.0.43` instead of raw bytes, and every banner becomes one printable line of at most 256 characters.
 5. UDP checks are reported as `open|filtered` when no response is received.
 6. Captured banners are compared with the local vulnerability database.
-7. TXT, JSON, CSV and HTML reports are generated, as requested, with ports in numeric order (22 before 110).
+7. TXT, JSON, CSV, HTML and NDJSON reports are generated, as requested, with ports in numeric order (22 before 110).
 
 UDP scanning is inherently less reliable than TCP scanning. A lack of response is not proof that a UDP port is closed or open.
 
@@ -184,10 +191,11 @@ python SentinelScan.py --target localhost --quick --format txt
 python SentinelScan.py --target localhost --quick --format json
 python SentinelScan.py --target localhost --quick --format csv
 python SentinelScan.py --target localhost --quick --format html
+python SentinelScan.py --target localhost --quick --format siem
 python SentinelScan.py --target localhost --quick --format all
 ```
 
-`both` writes the text and JSON reports. `all` writes text, JSON, CSV and HTML reports.
+`both` writes the text and JSON reports. `siem` writes one JSON event per line. `all` writes the five formats.
 
 The default format is `all`.
 
@@ -202,7 +210,7 @@ The default format is `all`.
 --protocol {tcp,udp}
 --timeout TIMEOUT
 --concurrency CONCURRENT_TASKS
---format {txt,json,csv,html,both,all}
+--format {txt,json,csv,html,siem,both,all}
 --probes
 --yes
 --debug
@@ -267,7 +275,7 @@ service|version_expression|cve_id|cvss|severity|summary|recommendation
 Example:
 
 ```text
-openssh|>=6.0,<7.0|CVE-2025-0001|7.5|HIGH|Example entry.|Upgrade the service.
+openssh|>=5.4,<7.1|CVE-2016-0777|7.5|HIGH|OpenSSH client roaming example.|Upgrade OpenSSH.
 ```
 
 A simple substring remains supported for compatibility:
@@ -289,9 +297,14 @@ SentinelScan/
 ├── vuln_db.txt
 ├── test_SentinelScan.py
 ├── pyproject.toml
+├── requirements.txt
 ├── README.md
+├── SECURITY.md
+├── LICENSE
+├── docs/
 ├── .github/
 │   └── workflows/
+│       ├── codeql.yml
 │       └── tests.yml
 ├── logs/
 └── reports/
@@ -307,10 +320,6 @@ Run the unit test suite with:
 ```bash
 python -m unittest discover -p "test_*.py"
 ```
-
-## Verifying the Source
-
-Each commit is identified by its Git hash, and GitHub Actions runs the tests on every push. A hash table inside the README cannot prove integrity (whoever changes the code can change the table) and goes stale with every commit, so compare downloads against a tagged release or the commit hash instead.
 
 The tests cover:
 
@@ -329,6 +338,10 @@ The tests cover:
 - SIEM output: one valid JSON event per line
 
 GitHub Actions runs the test suite on Windows for pushes and pull requests.
+
+## Verifying the Source
+
+Each commit is identified by its Git hash, and GitHub Actions runs the tests on every push. A hash table inside the README cannot prove integrity (whoever changes the code can change the table) and goes stale with every commit, so compare downloads against a tagged release or the commit hash instead.
 
 ## Detecting a Scan (Blue Team)
 
@@ -379,6 +392,10 @@ Potential future improvements include:
 - HTML dashboard enhancements
 - Optional local web interface
 - Packaging and signed releases
+
+## Security Policy
+
+To report a vulnerability privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 
