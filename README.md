@@ -58,6 +58,7 @@ It is not an exploitation framework and does not perform privilege escalation, b
 - Single-port TCP or UDP banner grabbing
 - Configurable timeout and concurrency (the thread pool really grows to the value requested, up to 1000)
 - SIEM output: one JSON event per line for Wazuh or Elastic
+- Optional active probes (`--probes`) that identify silent HTTP, TLS, RDP and SMB services
 - Optional Rich console progress
 - Separate TCP and UDP result keys
 - IPv4 and IPv6 socket support
@@ -91,7 +92,7 @@ Same machine (localhost, Windows 11), TCP ports 1 to 10000, December 2026. Nmap 
 
 Before version 1.3, `--concurrency` was silently capped at about 20 threads: 1,000 ports took 50.4 s. They now take 2.3 s.
 
-The honest reading: port discovery matches Nmap; service identification does not, because SentinelScan only listens. Active probes, as Nmap does with `-sV`, are on the roadmap.
+The honest reading: port discovery matches Nmap; service identification does not, because that run only listened. Version 1.4 adds `--probes`, described below; the table was measured without it. In a later run on the same machine (20 open ports among the first 10,000), probes raised the services that return a banner from 3 to 13 and added about 2 seconds.
 
 ## Requirements
 
@@ -202,6 +203,7 @@ The default format is `all`.
 --timeout TIMEOUT
 --concurrency CONCURRENT_TASKS
 --format {txt,json,csv,html,both,all}
+--probes
 --yes
 --debug
 -h, --help
@@ -214,6 +216,23 @@ python SentinelScan.py --target example.com --quick --yes
 ```
 
 Replace `example.com` only after obtaining written authorization to test that system.
+
+### Active service probes
+
+```bash
+python SentinelScan.py --target localhost --quick --probes
+```
+
+HTTP, TLS, RDP and SMB servers wait for the client to speak first, so a scanner that only listens cannot name them. With `--probes`, every open TCP port that stayed silent receives the normal opening message of its protocol:
+
+| Port | Probe | What the banner shows |
+|---|---|---|
+| 445 | SMB2 negotiate | Dialect, and whether signing is required (without it, NTLM relay is possible) |
+| 3389 | X.224 connection request | Whether the server chose NLA, TLS or neither |
+| 443, 8443 and other TLS ports | TLS handshake, then HTTP `HEAD` | `Server` header, or `TLS service` |
+| Any other | HTTP `HEAD`, then TLS | `Server` header |
+
+No credentials are sent and nothing is exploited, but it is noisier than listening: the requests reach the application logs. That is why it is off by default. SMB dialects are offered up to 3.0.2, so a server that also supports 3.1.1 is reported as 3.0.2.
 
 ## Report Formats
 
@@ -320,6 +339,7 @@ Knowing what a scan looks like from the other side is half of the lesson. Run Se
 | Firewall log | One source address hitting many destination ports in a few seconds. Windows Firewall: enable logging of dropped packets in `pfirewall.log`. |
 | IDS (Suricata, Snort, Zeek) | Port-scan rules and connection-count thresholds fire; Zeek's `conn.log` shows many short connections with state `REJ` or `S0`. |
 | Service logs | Banner grabbing opens a connection and closes it without logging in: `sshd` logs "Connection closed by ... [preauth]", MySQL logs aborted connections. |
+| Application logs (`--probes`) | Web servers log a `HEAD /` request with user agent `SentinelScan`; RDP and SMB see negotiations that never reach a login. |
 | SIEM (Wazuh, Elastic) | Correlation rules group those events by source IP and raise a reconnaissance alert. |
 
 Mitigation: expose only the services you need, bind internal ones (such as MySQL) to `127.0.0.1` or an internal interface, filter by source with the firewall, and rate-limit or block sources that probe many ports (`fail2ban`, IPS rules). Hiding version strings reduces what a banner reveals, but it is not a replacement for patching.
@@ -356,7 +376,6 @@ Potential future improvements include:
 - JSON configuration profiles
 - Port exclusion and custom port lists
 - More precise TCP state handling
-- Active service probes for services that wait for the client (HTTP, RDP, SMB)
 - HTML dashboard enhancements
 - Optional local web interface
 - Packaging and signed releases

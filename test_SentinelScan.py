@@ -4,6 +4,8 @@ import unittest
 import asyncio
 import json
 import socket
+import struct
+import threading
 import time
 from unittest import mock
 from pathlib import Path
@@ -220,6 +222,51 @@ class SentinelScanTests(unittest.TestCase):
         self.assertEqual(events[1]["service"], "mysql")
         self.assertEqual(events[2]["severity"], "medium")
         self.assertTrue(all(e["scanner"] == "sentinelscan" and e["ip"] == "127.0.0.1" for e in events))
+
+    def _serve_once(self, reply):
+        """Local server that waits for the client to speak and then sends reply."""
+        server = socket.create_server(("127.0.0.1", 0))
+        received = []
+
+        def run():
+            connection, _ = server.accept()
+            with connection:
+                received.append(connection.recv(1024))
+                connection.sendall(reply)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(server.close)
+        self.addCleanup(thread.join, 2)
+        return server.getsockname()[1], received
+
+    def test_http_probe_reads_server_header(self):
+        port, received = self._serve_once(b"HTTP/1.1 200 OK\r\nServer: nginx/1.18.0\r\n\r\n")
+        banner = sentinelscan.probe_service("127.0.0.1", port, 1.0)
+        self.assertEqual(banner, "nginx/1.18.0 [HTTP]")
+        self.assertEqual(sentinelscan.parse_banner_service_version(banner), ("nginx", "1.18.0"))
+        self.assertTrue(received[0].startswith(b"HEAD / HTTP/1.0\r\n"))
+
+    def test_rdp_probe_reports_nla(self):
+        confirm = bytes.fromhex("030000130ed000001234000200080002000000")
+        port, received = self._serve_once(confirm)
+        self.assertEqual(sentinelscan._probe_rdp("127.0.0.1", port, 1.0), "RDP service (NLA)")
+        self.assertEqual(len(received[0]), received[0][3])  # the TPKT header declares the real length
+
+    def test_smb_probe_reports_dialect_and_signing(self):
+        reply = b"\x00\x00\x00\x80\xfeSMB" + b"\x00" * 60 + struct.pack("<HHH", 65, 1, 0x0302) + b"\x00" * 58
+        port, received = self._serve_once(reply)
+        self.assertEqual(sentinelscan._probe_smb("127.0.0.1", port, 1.0), "SMB 3.0.2 (signing not required)")
+        self.assertEqual(struct.unpack(">I", received[0][:4])[0], len(received[0]) - 4)
+
+    def test_probes_only_touch_open_silent_tcp_ports(self):
+        results = {"tcp/22": {"open": True, "banner": "OpenSSH_9.6"}, "tcp/80": {"open": True, "banner": None},
+                   "tcp/81": {"open": False, "banner": None}, "udp/53": {"open": True, "banner": None}}
+        with mock.patch.object(sentinelscan, "probe_service", return_value="nginx [HTTP]") as probe:
+            asyncio.run(sentinelscan.probe_silent_ports("127.0.0.1", results, 1.0, 10))
+        probe.assert_called_once_with("127.0.0.1", 80, 1.0)
+        self.assertEqual(results["tcp/80"]["banner"], "nginx [HTTP]")
+        self.assertFalse(sentinelscan.build_parser().parse_args([]).probes)
+
 
 if __name__ == "__main__":
     unittest.main()
