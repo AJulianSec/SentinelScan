@@ -287,6 +287,7 @@ def _probe_tls(ip: str, port: int, timeout: float) -> Optional[str]:
     # A scanner has to talk to self-signed and expired certificates too. Nothing
     # secret is sent, so the certificate is deliberately not verified here.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     with socket.create_connection((ip, port), timeout=timeout) as raw:

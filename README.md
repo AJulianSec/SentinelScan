@@ -232,7 +232,7 @@ HTTP, TLS, RDP and SMB servers wait for the client to speak first, so a scanner 
 | 443, 8443 and other TLS ports | TLS handshake, then HTTP `HEAD` | `Server` header, or `TLS service` |
 | Any other | HTTP `HEAD`, then TLS | `Server` header |
 
-No credentials are sent and nothing is exploited, but it is noisier than listening: the requests reach the application logs. That is why it is off by default. SMB dialects are offered up to 3.0.2, so a server that also supports 3.1.1 is reported as 3.0.2.
+No credentials are sent and nothing is exploited, but it is noisier than listening: the requests reach the application logs. That is why it is off by default. SMB dialects are offered up to 3.0.2, so a server that also supports 3.1.1 is reported as 3.0.2. The TLS probe needs TLS 1.2 or newer.
 
 ## Report Formats
 
