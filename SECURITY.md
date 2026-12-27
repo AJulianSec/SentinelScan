@@ -27,7 +27,7 @@ By using, downloading, cloning, or running SentinelScan you agree **not** to:
 - Use the tool for unlawful purposes, privacy invasion, or activities intended to exfiltrate, damage, or manipulate data on systems you do not control.
 
 ## 5. Distribution and Redistribution
-- SentinelScan is released under the [MIT License](LICENSE). You may use, modify and redistribute it, including forks, as long as the copyright and license notice are kept.
+- SentinelScan is released under the [PolyForm Strict License 1.0.0](LICENSE). It is free for noncommercial use. You may not sell, redistribute or modify it.
 - The license covers the code. It does not authorize scanning systems you do not own or have written permission to test.
 
 ## 6. Confidentiality & Sensitive Data
@@ -86,7 +86,7 @@ Al usar, descargar, clonar o ejecutar SentinelScan aceptas **no**:
 - Usarlo con fines ilícitos, para invadir la privacidad o para extraer, dañar o manipular datos en sistemas que no controlas.
 
 ## 5. Distribución y redistribución
-- SentinelScan se publica con la [licencia MIT](LICENSE). Puedes usarlo, modificarlo y redistribuirlo, forks incluidos, siempre que mantengas el aviso de copyright y de licencia.
+- SentinelScan se publica con la [licencia PolyForm Strict 1.0.0](LICENSE). Es gratis para uso no comercial. No puedes venderlo, redistribuirlo ni modificarlo.
 - La licencia cubre el código. No autoriza a escanear sistemas que no sean tuyos o para los que no tengas permiso por escrito.
 
 ## 6. Confidencialidad y datos sensibles

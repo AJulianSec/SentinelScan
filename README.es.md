@@ -404,7 +404,9 @@ Para informar de una vulnerabilidad en privado, consulta [SECURITY.md](SECURITY.
 
 ## Licencia
 
-[MIT](LICENSE).
+[PolyForm Strict 1.0.0](LICENSE) ([página oficial](https://polyformproject.org/licenses/strict/1.0.0)). Gratis para uso no comercial. No puedes venderlo, redistribuirlo, modificarlo ni crear obras nuevas a partir de él. El código es público para leerlo y aprender, pero esta no es una licencia de código abierto.
+
+Las versiones publicadas antes del 28 de diciembre de 2026 salieron con la licencia MIT y la conservan. Las dependencias de terceros mantienen sus propias licencias.
 
 ## Autor
 
