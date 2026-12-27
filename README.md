@@ -1,5 +1,7 @@
 # SentinelScan
 
+🌐 **English** · [Español](README.es.md)
+
 <p align="center">
   <img src="logo_sentinel_scan.jpg" alt="SentinelScan logo" width="600">
 </p>
@@ -299,6 +301,7 @@ SentinelScan/
 ├── pyproject.toml
 ├── requirements.txt
 ├── README.md
+├── README.es.md
 ├── SECURITY.md
 ├── LICENSE
 ├── docs/
